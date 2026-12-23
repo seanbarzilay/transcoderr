@@ -249,7 +249,30 @@ it as a candidate for the wanted-codec check — when:
 ```
 
 If you're writing a flow gate that should ignore commentary, mirror
-that exactly.
+that exactly. `plan.audio.reorder`'s `commentary_last` uses the same test.
+
+### Reordering audio
+
+`plan.audio.reorder` sets the order of the output audio streams. It only
+edits the plan, so it goes between `plan.init` and `plan.execute`:
+
+```yaml
+- use: plan.audio.reorder
+  with:
+    languages: [eng, jpn]      # priority order, case-insensitive
+    codecs: [eac3, ac3, aac]   # optional tie-breaker within a language
+    commentary_last: true      # optional, default false
+    set_default: true          # optional, default true
+```
+
+Tracks are sorted by (commentary, language rank, codec rank); anything
+not listed sorts after everything that is, and ties keep their input
+order. At least one of `languages`, `codecs` or `commentary_last` is
+required. With `set_default`, the new first audio track is flagged
+`default` and the flag is cleared on the rest — without it, players that
+honour the flag keep playing whichever track was default in the source.
+Audio tracks added by `plan.audio.ensure` are appended after the reordered
+ones. Streams dropped by other steps, before or after, are skipped.
 
 ### HDR detection
 

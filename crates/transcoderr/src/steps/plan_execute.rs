@@ -263,8 +263,9 @@ fn build_command(
     cmd.arg("-i").arg(src);
 
     // Map every kept input stream individually so we can apply per-stream codec
-    // args. Indices come from probe (the source's stream index).
-    let kept = plan.kept_indices();
+    // args. Indices come from probe (the source's stream index). The order is
+    // the input order unless `plan.audio.reorder` permuted the audio streams.
+    let kept = plan.output_order(probe);
     if kept.is_empty() {
         anyhow::bail!("plan.execute: plan has no kept streams");
     }
@@ -323,6 +324,7 @@ fn build_command(
             }
             "audio" => {
                 cmd.args([&format!("-c:a:{a_out}"), "copy"]);
+                push_audio_disposition(&mut cmd, plan, a_out);
                 a_out += 1;
             }
             "subtitle" => {
@@ -357,6 +359,7 @@ fn build_command(
             &format!("-metadata:s:a:{a_out}"),
             &format!("title={}", added.title),
         ]);
+        push_audio_disposition(&mut cmd, plan, a_out);
         a_out += 1;
     }
 
@@ -364,6 +367,17 @@ fn build_command(
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null());
     Ok(cmd)
+}
+
+/// With `plan.audio.reorder`'s `set_default`, the first output audio stream is
+/// the default and no other is. ffmpeg copies each stream's source
+/// disposition, so without clearing it a track that was default in the source
+/// would stay default after moving down the list.
+fn push_audio_disposition(cmd: &mut Command, plan: &crate::flow::plan::StreamPlan, a_out: i64) {
+    if plan.audio_default_first {
+        cmd.arg(format!("-disposition:a:{a_out}"))
+            .arg(if a_out == 0 { "default" } else { "0" });
+    }
 }
 
 fn streams_by_index(probe: &Value) -> std::collections::BTreeMap<i64, Value> {
@@ -424,6 +438,77 @@ fn pick_codec_arg(codec: &str, acquired_key: Option<&str>) -> anyhow::Result<&'s
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::flow::plan::StreamPlan;
+
+    fn args_of(cmd: &Command) -> Vec<String> {
+        cmd.as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    fn two_audio_probe() -> Value {
+        json!({ "streams": [
+            {"index": 0, "codec_type": "video", "codec_name": "h264"},
+            {"index": 1, "codec_type": "audio", "codec_name": "aac"},
+            {"index": 2, "codec_type": "audio", "codec_name": "ac3"},
+        ]})
+    }
+
+    fn build(plan: &StreamPlan, probe: &Value) -> Vec<String> {
+        let cmd = build_command(
+            std::path::Path::new("/in.mkv"),
+            std::path::Path::new("/out.mkv"),
+            plan,
+            probe,
+            None,
+            &crate::ffmpeg_caps::FfmpegCaps::default(),
+        )
+        .unwrap();
+        args_of(&cmd)
+    }
+
+    fn maps(args: &[String]) -> Vec<&str> {
+        args.windows(2)
+            .filter(|w| w[0] == "-map")
+            .map(|w| w[1].as_str())
+            .collect()
+    }
+
+    #[test]
+    fn build_command_maps_in_input_order_by_default() {
+        let probe = two_audio_probe();
+        let plan = StreamPlan::from_probe(&probe);
+        let args = build(&plan, &probe);
+        assert_eq!(maps(&args), vec!["0:0", "0:1", "0:2"]);
+        assert!(
+            !args.iter().any(|a| a.starts_with("-disposition")),
+            "no dispositions unless reorder asked for them: {args:?}"
+        );
+    }
+
+    #[test]
+    fn build_command_honours_audio_order_and_sets_default() {
+        let probe = two_audio_probe();
+        let mut plan = StreamPlan::from_probe(&probe);
+        plan.audio_order = Some(vec![2, 1]);
+        plan.audio_default_first = true;
+        let args = build(&plan, &probe);
+        assert_eq!(maps(&args), vec!["0:0", "0:2", "0:1"]);
+        let joined = args.join(" ");
+        assert!(joined.contains("-disposition:a:0 default"), "{joined}");
+        assert!(joined.contains("-disposition:a:1 0"), "{joined}");
+    }
+
+    #[test]
+    fn build_command_reorder_without_set_default_leaves_dispositions() {
+        let probe = two_audio_probe();
+        let mut plan = StreamPlan::from_probe(&probe);
+        plan.audio_order = Some(vec![2, 1]);
+        let args = build(&plan, &probe);
+        assert_eq!(maps(&args), vec!["0:0", "0:2", "0:1"]);
+        assert!(!args.iter().any(|a| a.starts_with("-disposition")));
+    }
 
     #[test]
     fn build_tonemap_vf_libplacebo_uses_libplacebo_filter() {

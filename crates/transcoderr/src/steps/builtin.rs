@@ -10,9 +10,9 @@ use crate::steps::{
     output::OutputStep,
     plan_execute::PlanExecuteStep,
     plan_steps::{
-        PlanAudioEnsureStep, PlanContainerStep, PlanDropCoverArtStep, PlanDropDataStep,
-        PlanDropUnsupportedSubsStep, PlanInitStep, PlanTolerateErrorsStep, PlanVideoEncodeStep,
-        PlanVideoTonemapStep,
+        PlanAudioEnsureStep, PlanAudioReorderStep, PlanContainerStep, PlanDropCoverArtStep,
+        PlanDropDataStep, PlanDropUnsupportedSubsStep, PlanInitStep, PlanTolerateErrorsStep,
+        PlanVideoEncodeStep, PlanVideoTonemapStep,
     },
     probe::ProbeStep,
     remux::RemuxStep,
@@ -69,6 +69,7 @@ pub fn register_all(
     map.insert("plan.video.encode".into(), Arc::new(PlanVideoEncodeStep));
     map.insert("plan.video.tonemap".into(), Arc::new(PlanVideoTonemapStep));
     map.insert("plan.audio.ensure".into(), Arc::new(PlanAudioEnsureStep));
+    map.insert("plan.audio.reorder".into(), Arc::new(PlanAudioReorderStep));
     map.insert(
         "plan.execute".into(),
         Arc::new(PlanExecuteStep {

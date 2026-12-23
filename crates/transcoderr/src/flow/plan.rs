@@ -21,6 +21,21 @@ pub struct StreamPlan {
 
     /// Brand-new audio streams to add (encoded from a seed input stream).
     pub audio_added: Vec<AddedAudio>,
+
+    /// Desired output order of the *input* audio stream indices, set by
+    /// `plan.audio.reorder`. `None` keeps the input order. Indices that a
+    /// later step drops are skipped at execute time, and kept audio streams
+    /// missing from the list follow in input order, so a stale list can never
+    /// lose a stream. Absent in checkpoints written before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_order: Option<Vec<i64>>,
+
+    /// When true, the first output audio stream gets the `default`
+    /// disposition and every other audio stream has it cleared. Without this
+    /// a player that honours the flag keeps picking the track that was
+    /// default in the source, whatever its new position.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub audio_default_first: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -129,6 +144,49 @@ impl StreamPlan {
         v.sort();
         v
     }
+
+    /// Kept input stream indices in the order they are mapped to the output.
+    ///
+    /// Same as [`kept_indices`](Self::kept_indices) unless `audio_order` is
+    /// set, in which case the audio streams are permuted among the positions
+    /// the kept audio streams already occupy (video, subtitles and data keep
+    /// their places).
+    pub fn output_order(&self, probe: &serde_json::Value) -> Vec<i64> {
+        let kept = self.kept_indices();
+        let Some(order) = &self.audio_order else {
+            return kept;
+        };
+        let audio: std::collections::BTreeSet<i64> = probe
+            .get("streams")
+            .and_then(|s| s.as_array())
+            .map(|streams| {
+                streams
+                    .iter()
+                    .filter(|s| s.get("codec_type").and_then(|v| v.as_str()) == Some("audio"))
+                    .filter_map(|s| s.get("index").and_then(|v| v.as_i64()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let kept_audio: Vec<i64> = kept.iter().copied().filter(|i| audio.contains(i)).collect();
+
+        let mut ordered: Vec<i64> = Vec::with_capacity(kept_audio.len());
+        for idx in order.iter().chain(kept_audio.iter()) {
+            if kept_audio.contains(idx) && !ordered.contains(idx) {
+                ordered.push(*idx);
+            }
+        }
+
+        let mut next = ordered.into_iter();
+        kept.into_iter()
+            .map(|idx| {
+                if audio.contains(&idx) {
+                    next.next().unwrap_or(idx)
+                } else {
+                    idx
+                }
+            })
+            .collect()
+    }
 }
 
 /// Reads `ctx.steps["_plan"]` if present and returns it. Steps that mutate the
@@ -190,5 +248,74 @@ mod tests {
         }"#;
         let plan: VideoPlan = serde_json::from_str(json).unwrap();
         assert!(plan.tonemap.is_none());
+    }
+
+    fn probe_va_aaa() -> serde_json::Value {
+        serde_json::json!({ "streams": [
+            {"index": 0, "codec_type": "video"},
+            {"index": 1, "codec_type": "audio"},
+            {"index": 2, "codec_type": "audio"},
+            {"index": 3, "codec_type": "subtitle"},
+            {"index": 4, "codec_type": "audio"},
+        ]})
+    }
+
+    #[test]
+    fn output_order_is_kept_order_without_audio_order() {
+        let probe = probe_va_aaa();
+        let plan = StreamPlan::from_probe(&probe);
+        assert_eq!(plan.output_order(&probe), vec![0, 1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn output_order_permutes_audio_in_place() {
+        let probe = probe_va_aaa();
+        let mut plan = StreamPlan::from_probe(&probe);
+        plan.audio_order = Some(vec![4, 1, 2]);
+        // Video and subtitle keep their slots; audio fills the audio slots.
+        assert_eq!(plan.output_order(&probe), vec![0, 4, 1, 3, 2]);
+    }
+
+    #[test]
+    fn output_order_skips_dropped_and_appends_unlisted_audio() {
+        let probe = probe_va_aaa();
+        let mut plan = StreamPlan::from_probe(&probe);
+        plan.audio_order = Some(vec![4, 2, 99]);
+        plan.stream_keep.insert(4, false);
+        // 4 was dropped later, 99 never existed, 1 was never listed.
+        assert_eq!(plan.output_order(&probe), vec![0, 2, 1, 3]);
+    }
+
+    #[test]
+    fn output_order_never_loses_or_duplicates_streams() {
+        let probe = probe_va_aaa();
+        let mut plan = StreamPlan::from_probe(&probe);
+        plan.audio_order = Some(vec![2, 2, 4, 4]);
+        let mut got = plan.output_order(&probe);
+        assert_eq!(got.len(), 5);
+        got.sort();
+        assert_eq!(got, vec![0, 1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn plan_without_audio_order_serializes_without_the_new_fields() {
+        let json = serde_json::to_string(&StreamPlan::default()).unwrap();
+        assert!(!json.contains("audio_order"), "got {json}");
+        assert!(!json.contains("audio_default_first"), "got {json}");
+    }
+
+    #[test]
+    fn plan_deserializes_old_checkpoint_without_audio_order() {
+        let json = r#"{
+            "container": "mkv",
+            "global_input_args": [],
+            "video": {"mode": "copy", "crf": null, "preset": null,
+                      "preserve_10bit": false, "hw_prefer": [], "hw_fallback_cpu": false},
+            "stream_keep": {"0": true},
+            "audio_added": []
+        }"#;
+        let plan: StreamPlan = serde_json::from_str(json).unwrap();
+        assert!(plan.audio_order.is_none());
+        assert!(!plan.audio_default_first);
     }
 }

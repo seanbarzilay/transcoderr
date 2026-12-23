@@ -690,6 +690,138 @@ impl Step for PlanAudioEnsureStep {
     }
 }
 
+// ---------------------------------------------------------------------------
+// plan.audio.reorder — choose the order of the output audio streams
+// ---------------------------------------------------------------------------
+
+/// Read `with[key]` as a list of lower-cased strings. Absent -> empty list;
+/// present but not a list of strings -> error, so a typo in a flow surfaces
+/// instead of silently reordering nothing.
+fn lowercase_string_list(with: &BTreeMap<String, Value>, key: &str) -> anyhow::Result<Vec<String>> {
+    let Some(v) = with.get(key) else {
+        return Ok(vec![]);
+    };
+    let arr = v
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("plan.audio.reorder: `{key}` must be a list of strings"))?;
+    arr.iter()
+        .map(|x| {
+            x.as_str().map(|s| s.to_lowercase()).ok_or_else(|| {
+                anyhow::anyhow!("plan.audio.reorder: `{key}` must be a list of strings")
+            })
+        })
+        .collect()
+}
+
+pub struct PlanAudioReorderStep;
+
+#[async_trait]
+impl Step for PlanAudioReorderStep {
+    fn name(&self) -> &'static str {
+        "plan.audio.reorder"
+    }
+
+    fn with_schema(&self) -> Option<Value> {
+        Some(super::schemas::plan_audio_reorder_schema())
+    }
+
+    async fn execute(
+        &self,
+        with: &BTreeMap<String, Value>,
+        ctx: &mut Context,
+        on_progress: &mut (dyn FnMut(StepProgress) + Send),
+    ) -> anyhow::Result<()> {
+        let languages = lowercase_string_list(with, "languages")?;
+        let codecs = lowercase_string_list(with, "codecs")?;
+        let commentary_last = with
+            .get("commentary_last")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let set_default = with
+            .get("set_default")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+
+        if languages.is_empty() && codecs.is_empty() && !commentary_last {
+            anyhow::bail!(
+                "plan.audio.reorder: nothing to order by; set `languages`, `codecs` or `commentary_last`"
+            );
+        }
+
+        let probe = ctx
+            .probe
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("plan.audio.reorder: no probe data"))?
+            .clone();
+        let mut plan = require_plan(ctx)?;
+
+        // Audio streams another step has already dropped have no position to
+        // choose, so only the kept ones take part.
+        let mut audio: Vec<&Value> = probe
+            .get("streams")
+            .and_then(|s| s.as_array())
+            .map(|streams| {
+                streams
+                    .iter()
+                    .filter(|s| s.get("codec_type").and_then(|v| v.as_str()) == Some("audio"))
+                    .filter(|s| {
+                        let idx = s.get("index").and_then(|v| v.as_i64()).unwrap_or(-1);
+                        idx >= 0 && plan.stream_keep.get(&idx).copied().unwrap_or(true)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if audio.is_empty() {
+            on_progress(StepProgress::Log(
+                "plan.audio.reorder: no audio streams in the plan; nothing to reorder".into(),
+            ));
+            return Ok(());
+        }
+
+        // Rank of `value` in `list`; anything unlisted sorts after every
+        // listed value. `sort_by_key` is stable, so ties keep input order.
+        let rank = |list: &[String], value: &str| {
+            list.iter().position(|l| l == value).unwrap_or(list.len())
+        };
+        audio.sort_by_key(|s| {
+            let lang = s
+                .get("tags")
+                .and_then(|t| t.get("language"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_lowercase();
+            let codec = s
+                .get("codec_name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_lowercase();
+            (
+                commentary_last && is_commentary(s),
+                rank(&languages, &lang),
+                rank(&codecs, &codec),
+            )
+        });
+
+        let order: Vec<i64> = audio
+            .iter()
+            .filter_map(|s| s.get("index").and_then(|v| v.as_i64()))
+            .collect();
+        plan.audio_order = Some(order.clone());
+        plan.audio_default_first = set_default;
+        save_plan(ctx, &plan);
+        on_progress(StepProgress::Log(format!(
+            "plan.audio.reorder: audio order (input stream indices) = {order:?}{}",
+            if set_default {
+                ", first marked default"
+            } else {
+                ""
+            }
+        )));
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1151,5 +1283,140 @@ mod tests {
         let plan = load_plan(&ctx).expect("plan present");
         let tm = plan.video.tonemap.expect("tonemap set");
         assert_eq!(tm.engine, TonemapEngine::Zscale);
+    }
+
+    // ---- plan.audio.reorder -------------------------------------------------
+
+    fn reorder_probe() -> Value {
+        json!({ "streams": [
+            {"index": 0, "codec_type": "video", "codec_name": "h264"},
+            {"index": 1, "codec_type": "audio", "codec_name": "aac",
+             "tags": {"language": "jpn"}},
+            {"index": 2, "codec_type": "audio", "codec_name": "ac3",
+             "tags": {"language": "eng", "title": "Director's Commentary"}},
+            {"index": 3, "codec_type": "audio", "codec_name": "ac3",
+             "tags": {"language": "ENG"}},
+            {"index": 4, "codec_type": "audio", "codec_name": "dts"},
+            {"index": 5, "codec_type": "subtitle", "codec_name": "subrip"},
+        ]})
+    }
+
+    async fn run_reorder(
+        with: Value,
+        mutate: impl FnOnce(&mut StreamPlan),
+    ) -> (Context, anyhow::Result<()>) {
+        let mut ctx = Context::for_file("/m/Movie.mkv");
+        ctx.probe = Some(reorder_probe());
+        let mut plan = StreamPlan::from_probe(ctx.probe.as_ref().unwrap());
+        mutate(&mut plan);
+        save_plan(&mut ctx, &plan);
+        let with: BTreeMap<String, Value> = serde_json::from_value(with).unwrap();
+        let mut cb = |_: StepProgress| {};
+        let res = PlanAudioReorderStep.execute(&with, &mut ctx, &mut cb).await;
+        (ctx, res)
+    }
+
+    #[tokio::test]
+    async fn reorder_puts_preferred_languages_first_case_insensitively() {
+        let (ctx, res) = run_reorder(json!({"languages": ["eng", "jpn"]}), |_| {}).await;
+        res.unwrap();
+        let plan = load_plan(&ctx).unwrap();
+        // eng (2, then "ENG" 3 in input order), jpn, then untagged dts.
+        assert_eq!(plan.audio_order, Some(vec![2, 3, 1, 4]));
+        assert!(plan.audio_default_first);
+    }
+
+    #[tokio::test]
+    async fn reorder_commentary_last_beats_language() {
+        let (ctx, res) = run_reorder(
+            json!({"languages": ["eng"], "commentary_last": true}),
+            |_| {},
+        )
+        .await;
+        res.unwrap();
+        let plan = load_plan(&ctx).unwrap();
+        // The eng commentary (2) goes after everything else, even jpn/dts.
+        assert_eq!(plan.audio_order, Some(vec![3, 1, 4, 2]));
+    }
+
+    #[tokio::test]
+    async fn reorder_uses_codecs_as_tie_breaker_within_a_language() {
+        let (ctx, res) = run_reorder(
+            json!({"languages": ["eng"], "codecs": ["dts", "ac3"]}),
+            |_| {},
+        )
+        .await;
+        res.unwrap();
+        let plan = load_plan(&ctx).unwrap();
+        // eng tracks first (2, 3 both ac3 -> input order), then the rest
+        // ranked by codec: dts (4) before the unlisted aac (1).
+        assert_eq!(plan.audio_order, Some(vec![2, 3, 4, 1]));
+    }
+
+    #[tokio::test]
+    async fn reorder_ignores_audio_another_step_dropped() {
+        let (ctx, res) = run_reorder(json!({"languages": ["jpn"]}), |p| {
+            p.stream_keep.insert(1, false);
+        })
+        .await;
+        res.unwrap();
+        let plan = load_plan(&ctx).unwrap();
+        assert_eq!(plan.audio_order, Some(vec![2, 3, 4]));
+    }
+
+    #[tokio::test]
+    async fn reorder_set_default_false_leaves_dispositions_alone() {
+        let (ctx, res) =
+            run_reorder(json!({"languages": ["eng"], "set_default": false}), |_| {}).await;
+        res.unwrap();
+        assert!(!load_plan(&ctx).unwrap().audio_default_first);
+    }
+
+    #[tokio::test]
+    async fn reorder_without_criteria_is_an_error() {
+        let (_, res) = run_reorder(json!({}), |_| {}).await;
+        let msg = res.unwrap_err().to_string();
+        assert!(msg.contains("nothing to order by"), "got {msg}");
+    }
+
+    #[tokio::test]
+    async fn reorder_rejects_non_list_languages() {
+        let (_, res) = run_reorder(json!({"languages": "eng"}), |_| {}).await;
+        let msg = res.unwrap_err().to_string();
+        assert!(msg.contains("must be a list of strings"), "got {msg}");
+    }
+
+    #[tokio::test]
+    async fn reorder_requires_a_plan() {
+        let mut ctx = Context::for_file("/m/Movie.mkv");
+        ctx.probe = Some(reorder_probe());
+        let with: BTreeMap<String, Value> =
+            serde_json::from_value(json!({"languages": ["eng"]})).unwrap();
+        let mut cb = |_: StepProgress| {};
+        let err = PlanAudioReorderStep
+            .execute(&with, &mut ctx, &mut cb)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("plan.init"), "got {err}");
+    }
+
+    #[tokio::test]
+    async fn reorder_with_no_audio_is_a_logged_no_op() {
+        let mut ctx = Context::for_file("/m/Movie.mkv");
+        ctx.probe = Some(json!({"streams": [{"index": 0, "codec_type": "video"}]}));
+        let plan = StreamPlan::from_probe(ctx.probe.as_ref().unwrap());
+        save_plan(&mut ctx, &plan);
+        let with: BTreeMap<String, Value> =
+            serde_json::from_value(json!({"languages": ["eng"]})).unwrap();
+        let mut events = vec![];
+        let mut cb = |e: StepProgress| events.push(e);
+        PlanAudioReorderStep
+            .execute(&with, &mut ctx, &mut cb)
+            .await
+            .unwrap();
+        assert!(load_plan(&ctx).unwrap().audio_order.is_none());
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, StepProgress::Log(s) if s.contains("nothing to reorder"))));
     }
 }
