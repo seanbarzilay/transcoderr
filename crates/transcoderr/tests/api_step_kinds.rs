@@ -49,6 +49,18 @@ async fn step_kinds_returns_built_in_catalog_with_metadata() {
     assert_eq!(transcode["kind"], "builtin");
     assert_eq!(transcode["executor"], "any");
 
+    // The audio-reorder plan step is registered, remote-eligible-agnostic
+    // (it only edits the plan), and advertises its `with:` schema.
+    let reorder = by_name
+        .get("plan.audio.reorder")
+        .expect("plan.audio.reorder should be registered");
+    assert_eq!(reorder["kind"], "builtin");
+    assert_eq!(reorder["executor"], "coordinator_only");
+    assert!(
+        reorder["with_schema"]["properties"]["languages"].is_object(),
+        "schema should document `languages`: {reorder}"
+    );
+
     // The output is sorted by name — adjacent compare.
     let names: Vec<&str> = arr.iter().map(|v| v["name"].as_str().unwrap()).collect();
     let mut sorted = names.clone();

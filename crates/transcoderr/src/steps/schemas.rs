@@ -353,6 +353,35 @@ pub fn plan_audio_ensure_schema() -> Value {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[allow(dead_code)]
+pub struct PlanAudioReorderConfig {
+    /// Language tags in priority order (case-insensitive), e.g.
+    /// `[eng, jpn]`. Tracks in an earlier language come first; tracks in
+    /// an unlisted language (or with no language tag) follow, in their
+    /// original order.
+    #[serde(default)]
+    pub languages: Option<Vec<String>>,
+    /// Codec names in priority order, e.g. `[eac3, ac3, aac]`. Breaks ties
+    /// between tracks the language list ranks equally.
+    #[serde(default)]
+    pub codecs: Option<Vec<String>>,
+    /// When true, commentary tracks (`disposition.comment` or "comment" in
+    /// the title) go after every other track. Default `false`.
+    #[serde(default)]
+    pub commentary_last: Option<bool>,
+    /// When true, mark the new first audio track `default` and clear the
+    /// flag on the others, so players that honour it pick the track that is
+    /// now first. Default `true`.
+    #[serde(default)]
+    pub set_default: Option<bool>,
+}
+
+pub fn plan_audio_reorder_schema() -> Value {
+    schema::<PlanAudioReorderConfig>()
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
 pub struct PlanVideoTonemapConfig {
     /// Tone-mapping mode. Common values: `auto`, `hdr10`, `hlg`. The
     /// underlying ffmpeg filter is selected from the source's color

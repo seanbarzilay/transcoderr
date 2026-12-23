@@ -20,7 +20,7 @@ Webhook in, ffmpeg out, configurable in between.
   Drives the same flow engine as the webhook path; useful for backfill or
   one-offs when you don't want to wait for the next *arr push.
 - **Plan-then-execute flows.** Compose declarative `plan.*` steps
-  (`plan.video.encode`, `plan.audio.ensure`, `plan.streams.drop_cover_art`, …).
+  (`plan.video.encode`, `plan.audio.ensure`, `plan.audio.reorder`, `plan.streams.drop_cover_art`, …).
   A single `plan.execute` materializes the whole flow into **one** ffmpeg
   invocation — no chained tmp files, no per-step IO churn.
 - **Hardware-aware.** Boot-time probe of NVENC / QSV / VAAPI / VideoToolbox,

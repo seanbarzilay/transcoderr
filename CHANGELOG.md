@@ -2,6 +2,10 @@
 
 Notable, operator-facing changes only. For everything else, the git log is canonical.
 
+## Unreleased
+
+- **New step `plan.audio.reorder`.** Orders the output audio tracks by language and codec priority (optionally pushing commentary last) and marks the new first track `default`. Runs inside the plan-then-execute pipeline, so it adds no extra ffmpeg pass.
+
 ## v0.39.2 — 2026-05-03
 
 - **Renamed** `worker.pool_size` setting to `runs.max_concurrent`. Migration preserves any operator-customised value; no manual action needed.
