@@ -41,6 +41,18 @@ pub async fn insert(
     Ok(id)
 }
 
+/// Flip `enabled` for a flow without touching its YAML, parsed JSON,
+/// version or version history. Returns rows affected (0 if the id doesn't
+/// exist).
+pub async fn set_enabled(pool: &SqlitePool, id: i64, enabled: bool) -> anyhow::Result<u64> {
+    let res = sqlx::query("UPDATE flows SET enabled = ? WHERE id = ?")
+        .bind(if enabled { 1_i64 } else { 0_i64 })
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(res.rows_affected())
+}
+
 pub async fn get_by_name(pool: &SqlitePool, name: &str) -> anyhow::Result<Option<FlowRow>> {
     let row = sqlx::query_as::<_, (i64, String, i64, String, String, i64)>(
         "SELECT id, name, enabled, yaml_source, parsed_json, version FROM flows WHERE name = ?",

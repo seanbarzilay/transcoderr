@@ -10,7 +10,7 @@ use axum::{
 };
 use serde::Serialize;
 use sqlx::Row;
-use transcoderr_api_types::{CreateFlowReq, FlowDetail, FlowSummary, UpdateFlowReq};
+use transcoderr_api_types::{CreateFlowReq, FlowDetail, FlowSummary, PatchFlowReq, UpdateFlowReq};
 
 #[derive(Serialize)]
 pub struct ParseResult {
@@ -119,6 +119,36 @@ pub async fn update(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Turn a flow on or off without opening it. Unlike `update`, this never
+/// rewrites the YAML and never bumps the version or adds a version row.
+pub async fn set_enabled(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(req): Json<PatchFlowReq>,
+) -> Result<Json<FlowSummary>, StatusCode> {
+    let affected = db::flows::set_enabled(&state.pool, id, req.enabled)
+        .await
+        .map_err(|e| {
+            tracing::error!(error = ?e, id, "failed to set flows.enabled");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    if affected == 0 {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let row = sqlx::query("SELECT id, name, enabled, version FROM flows WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok(Json(FlowSummary {
+        id: row.get(0),
+        name: row.get(1),
+        enabled: row.get::<i64, _>(2) != 0,
+        version: row.get(3),
+    }))
 }
 
 pub async fn delete(

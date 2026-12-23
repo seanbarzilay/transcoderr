@@ -43,7 +43,10 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/flows", get(flows::list).post(flows::create))
         .route(
             "/flows/:id",
-            get(flows::get).put(flows::update).delete(flows::delete),
+            get(flows::get)
+                .put(flows::update)
+                .patch(flows::set_enabled)
+                .delete(flows::delete),
         )
         .route("/flows/parse", post(flows::parse))
         .route("/flows/validate", post(flows::validate))

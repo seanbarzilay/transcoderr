@@ -113,6 +113,13 @@ pub struct UpdateFlowReq {
     pub enabled: Option<bool>,
 }
 
+/// Body of `PATCH /api/flows/:id`: flips `enabled` only. Never touches the
+/// YAML or the version.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PatchFlowReq {
+    pub enabled: bool,
+}
+
 // ─── Sources ─────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
