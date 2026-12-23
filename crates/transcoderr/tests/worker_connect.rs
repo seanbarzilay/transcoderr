@@ -35,13 +35,16 @@ async fn ws_connect(
     token: &str,
 ) -> Result<
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-    tokio_tungstenite::tungstenite::Error,
+    Box<tokio_tungstenite::tungstenite::Error>,
 > {
     let url = format!("{base_ws}/api/worker/connect");
     let mut req = url.as_str().into_client_request().unwrap();
     req.headers_mut()
         .insert(AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
-    tokio_tungstenite::connect_async(req).await.map(|(s, _)| s)
+    tokio_tungstenite::connect_async(req)
+        .await
+        .map(|(s, _)| s)
+        .map_err(Box::new)
 }
 
 fn make_register(name: &str) -> Envelope {

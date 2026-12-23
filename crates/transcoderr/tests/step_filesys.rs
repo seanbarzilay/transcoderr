@@ -64,7 +64,7 @@ async fn shell_step_runs_command_with_template() {
     let marker = dir.path().join("ran");
     let mut ctx = Context::for_file(marker.to_string_lossy());
     let mut with: BTreeMap<String, Value> = BTreeMap::new();
-    with.insert("cmd".into(), json!(format!("touch {{{{ file.path }}}}")));
+    with.insert("cmd".into(), json!("touch {{ file.path }}"));
     let mut cb = |_: StepProgress| {};
 
     ShellStep.execute(&with, &mut ctx, &mut cb).await.unwrap();
