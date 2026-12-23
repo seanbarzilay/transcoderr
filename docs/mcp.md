@@ -59,7 +59,7 @@ create a new one.
 - `list_notifiers()` — secret-bearing config keys redacted
 - `get_notifier(id)`
 - `create_notifier({name, kind, config})`
-- `update_notifier({id, name, kind, config})` — sending `"***"` for any secret-bearing key is treated as 'unchanged'
+- `update_notifier({id, name, kind, config})` — sending `"***"` for any secret-bearing key is treated as 'unchanged'. Changing `name` renames the notifier (flows' `notify` steps are updated to the new name); a name another notifier already has returns a conflict error.
 - `delete_notifier({id, confirm: true})`
 - `test_notifier(id)`
 

@@ -215,3 +215,63 @@ pub async fn list_enabled_for_webhook(
     }
     Ok(out)
 }
+
+/// Point every flow's `notify` steps at a notifier's new name.
+///
+/// Flows reference notifiers by name (`with.channel`), so a rename has to
+/// rewrite them or they stop delivering. Each rewritten flow gets a new
+/// version, exactly as if it had been edited by hand. Returns the names of
+/// the flows that changed. Runs inside the caller's transaction so a failure
+/// leaves both the notifier and the flows untouched.
+pub async fn rename_notifier_refs(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    old: &str,
+    new: &str,
+) -> anyhow::Result<Vec<String>> {
+    let rows: Vec<(i64, String, String, i64)> =
+        sqlx::query_as("SELECT id, name, yaml_source, version FROM flows")
+            .fetch_all(&mut **tx)
+            .await?;
+    let mut changed = vec![];
+    for (id, name, yaml, version) in rows {
+        let new_yaml = match crate::flow::rename::rename_notify_channel(&yaml, old, new) {
+            Ok(Some(y)) => y,
+            Ok(None) => continue,
+            Err(e) => {
+                tracing::warn!(flow = %name, error = %e, "skipping unparseable flow while renaming notifier");
+                continue;
+            }
+        };
+        let parsed = match crate::flow::parse_flow(&new_yaml) {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!(flow = %name, error = %e, "skipping flow whose rewritten YAML does not parse");
+                continue;
+            }
+        };
+        let parsed_json = serde_json::to_string(&parsed)?;
+        let next = version + 1;
+        let now = now_unix();
+        sqlx::query(
+            "UPDATE flows SET yaml_source = ?, parsed_json = ?, version = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(&new_yaml)
+        .bind(&parsed_json)
+        .bind(next)
+        .bind(now)
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO flow_versions (flow_id, version, yaml_source, created_at) VALUES (?, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(next)
+        .bind(&new_yaml)
+        .bind(now)
+        .execute(&mut **tx)
+        .await?;
+        changed.push(name);
+    }
+    Ok(changed)
+}

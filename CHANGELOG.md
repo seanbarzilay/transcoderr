@@ -2,6 +2,10 @@
 
 Notable, operator-facing changes only. For everything else, the git log is canonical.
 
+## Unreleased
+
+- **Fixed** renaming a notifier on the Notifiers page created a second notifier instead of renaming the first. Saving now always updates the notifier being edited, and a name another notifier already uses is refused with an error on that row (nothing changes). Renaming also rewrites `channel:` in flows' `notify` steps so they keep delivering; each rewritten flow gets a new version.
+
 ## v0.39.2 — 2026-05-03
 
 - **Renamed** `worker.pool_size` setting to `runs.max_concurrent`. Migration preserves any operator-customised value; no manual action needed.
