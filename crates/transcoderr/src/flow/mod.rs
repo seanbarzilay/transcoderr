@@ -4,6 +4,7 @@ pub mod expr;
 pub mod model;
 pub mod parser;
 pub mod plan;
+pub mod rename;
 pub mod staging;
 pub mod validate;
 

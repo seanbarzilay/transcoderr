@@ -10,7 +10,7 @@ import {
 import type { Kind, FormValue } from "../lib/notifier-form";
 import NotifierForm from "../components/notifier-form";
 import AddNotifierForm from "../components/forms/add-notifier";
-import { errorMessage } from "../lib/errors";
+import { apiErrorDetail, errorMessage } from "../lib/errors";
 import { asRecord } from "../lib/records";
 import type { JsonObject, Notifier } from "../types";
 
@@ -33,9 +33,11 @@ export default function Notifiers() {
       });
       setRowError(s => ({ ...s, [vars.id]: null }));
       qc.invalidateQueries({ queryKey: ["notifiers"] });
+      // A rename also rewrites the `channel:` of flows that used the old name.
+      qc.invalidateQueries({ queryKey: ["flows"] });
     },
     onError: (e: unknown, vars) =>
-      setRowError(s => ({ ...s, [vars.id]: errorMessage(e, "save failed") })),
+      setRowError(s => ({ ...s, [vars.id]: apiErrorDetail(e, "save failed") })),
   });
 
   const del = useMutation({
@@ -77,6 +79,11 @@ export default function Notifiers() {
     const draft = editing[n.id];
     if (!draft) return;
     const k = n.kind as Kind;
+    const name = draft.name.trim();
+    if (!name) {
+      setRowError(s => ({ ...s, [n.id]: "name must not be empty" }));
+      return;
+    }
     const err = validate(k, draft.value, true);
     if (err) {
       setRowError(s => ({ ...s, [n.id]: err }));
@@ -84,7 +91,7 @@ export default function Notifiers() {
     }
     update.mutate({
       id: n.id,
-      body: { name: draft.name, kind: n.kind, config: toConfig(k, draft.value, true) },
+      body: { name, kind: n.kind, config: toConfig(k, draft.value, true) },
     });
   }
 

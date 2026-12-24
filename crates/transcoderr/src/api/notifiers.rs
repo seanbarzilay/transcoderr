@@ -75,21 +75,37 @@ pub async fn update(
     State(state): State<AppState>,
     Path(id): Path<i64>,
     Json(mut req): Json<NotifierReq>,
-) -> Result<StatusCode, StatusCode> {
+) -> Result<StatusCode, (StatusCode, String)> {
+    let internal = |_| (StatusCode::INTERNAL_SERVER_ERROR, String::new());
+    if req.name.trim().is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "notifier name must not be empty".into(),
+        ));
+    }
     let row = sqlx::query("SELECT config_json FROM notifiers WHERE id = ?")
         .bind(id)
         .fetch_optional(&state.pool)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .ok_or(StatusCode::NOT_FOUND)?;
+        .map_err(internal)?
+        .ok_or((StatusCode::NOT_FOUND, String::new()))?;
     let current_config_str: String = row.get(0);
     let current_config: serde_json::Value =
         serde_json::from_str(&current_config_str).unwrap_or_default();
     unredact_notifier_config(&mut req.config, &current_config);
 
-    db::notifiers::upsert(&state.pool, &req.name, &req.kind, &req.config)
+    // Update the row `id` points at (renaming it if the name changed). Never
+    // upsert by name here: that would create a second notifier on rename.
+    db::notifiers::update(&state.pool, id, &req.name, &req.kind, &req.config)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|e| match e {
+            db::notifiers::UpdateError::NotFound => (StatusCode::NOT_FOUND, String::new()),
+            db::notifiers::UpdateError::NameTaken(_) => (StatusCode::CONFLICT, e.to_string()),
+            db::notifiers::UpdateError::Other(e) => {
+                tracing::error!(error = %e, notifier_id = id, "notifier update failed");
+                (StatusCode::INTERNAL_SERVER_ERROR, String::new())
+            }
+        })?;
     Ok(StatusCode::NO_CONTENT)
 }
 
