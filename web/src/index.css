@@ -1220,3 +1220,30 @@ tbody tr:hover td { background: var(--surface); }
   .wizard-rail { display: none; }
 }
 .bad { color: var(--bad); }
+
+/* On/off switch used in the flows list */
+button.flow-switch {
+  position: relative;
+  width: 34px;
+  height: 18px;
+  padding: 0;
+  vertical-align: middle;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-3);
+}
+button.flow-switch:hover:not(:disabled) { background: var(--border-strong); }
+button.flow-switch.on,
+button.flow-switch.on:hover:not(:disabled) { background: var(--ok); border-color: var(--ok); }
+button.flow-switch:disabled { opacity: 0.6; cursor: progress; }
+.flow-switch-knob {
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 120ms ease;
+}
+.flow-switch.on .flow-switch-knob { transform: translateX(16px); }

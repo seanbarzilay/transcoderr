@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { api } from "../api/client";
-import type { FlowValidationIssue } from "../types";
+import type { FlowSummary, FlowValidationIssue } from "../types";
 
 const STARTER_YAML = `name: example
 triggers:
@@ -31,6 +31,35 @@ export default function FlowsList() {
     setIssues(null);
     setAcknowledged(false);
   }, [yaml]);
+
+  const [toggleError, setToggleError] = useState<string | null>(null);
+
+  // Flip a flow on/off straight from the list. PATCH only changes `enabled`:
+  // the YAML and version are untouched. The switch flips optimistically and
+  // is put back (with an error shown) if the request fails.
+  const toggle = useMutation({
+    mutationFn: (vars: { id: number; enabled: boolean }) =>
+      api.flows.setEnabled(vars.id, vars.enabled),
+    onMutate: async (vars) => {
+      setToggleError(null);
+      await qc.cancelQueries({ queryKey: ["flows"] });
+      const previous = qc.getQueryData<FlowSummary[]>(["flows"]);
+      qc.setQueryData<FlowSummary[]>(["flows"], (old) =>
+        (old ?? []).map((f) => (f.id === vars.id ? { ...f, enabled: vars.enabled } : f)),
+      );
+      return { previous };
+    },
+    onError: (e, vars, ctx) => {
+      if (ctx?.previous) qc.setQueryData(["flows"], ctx.previous);
+      const name = flows.data?.find((f) => f.id === vars.id)?.name ?? `flow ${vars.id}`;
+      setToggleError(
+        `Couldn't ${vars.enabled ? "enable" : "disable"} ${name}: ${
+          e instanceof Error ? e.message : String(e)
+        }`,
+      );
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: ["flows"] }),
+  });
 
   const create = useMutation({
     mutationFn: () => api.flows.create({ name, yaml }),
@@ -130,13 +159,30 @@ export default function FlowsList() {
         </div>
       )}
 
+      {toggleError && (
+        <div
+          role="alert"
+          className="surface"
+          style={{
+            padding: 10,
+            marginBottom: 12,
+            borderColor: "var(--bad)",
+            background: "var(--bad-soft)",
+            color: "var(--bad)",
+            fontSize: 12,
+          }}
+        >
+          {toggleError}
+        </div>
+      )}
+
       <div className="surface">
         <table>
           <thead>
             <tr>
               <th>Name</th>
               <th style={{ width: 140 }}>Health</th>
-              <th style={{ width: 100 }}>Enabled</th>
+              <th style={{ width: 140 }}>Enabled</th>
               <th style={{ width: 100 }}>Version</th>
             </tr>
           </thead>
@@ -164,7 +210,22 @@ export default function FlowsList() {
                     )}
                   </td>
                   <td>
-                    <span className={`pill ${f.enabled ? "pill-completed" : "pill-pending"}`}>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={f.enabled}
+                      aria-label={`${f.enabled ? "Disable" : "Enable"} ${f.name}`}
+                      className={`flow-switch${f.enabled ? " on" : ""}`}
+                      disabled={toggle.isPending && toggle.variables?.id === f.id}
+                      onClick={() => toggle.mutate({ id: f.id, enabled: !f.enabled })}
+                    >
+                      <span className="flow-switch-knob" />
+                    </button>
+                    <span
+                      className="dim"
+                      style={{ fontSize: 11, marginLeft: 8 }}
+                      data-testid={`flow-state-${f.id}`}
+                    >
                       {f.enabled ? "enabled" : "disabled"}
                     </span>
                   </td>
